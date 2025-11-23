@@ -213,73 +213,53 @@ export function AntImageGenerator({ onGenerate }: AntImageGeneratorProps) {
           timestamp: new Date().toISOString()
         }
 
-        // Progressive timeout logic: 11s, then +2s, +2s...
-        let timeout = 11000 // Start with 11 seconds
-        let attempts = 0
-        const maxAttempts = 5
-        let success = false
+        // Progressive timeout logic removed to prevent multiple generations.
+        // Instead, we wait up to 60 seconds for the single request to complete.
+        console.log('Waiting for N8N response (timeout: 60s)...')
 
-        while (!success && attempts < maxAttempts) {
-          attempts++
-          console.log(`Attempt ${attempts}: Waiting up to ${timeout / 1000}s...`)
+        const controller = new AbortController()
+        const timeoutId = setTimeout(() => controller.abort(), 60000) // 60 seconds timeout
 
-          try {
-            const controller = new AbortController()
-            const timeoutId = setTimeout(() => controller.abort(), timeout)
+        try {
+          const response = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(webhookPayload),
+            signal: controller.signal
+          })
 
-            const response = await fetch(webhookUrl, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(webhookPayload),
-              signal: controller.signal
-            })
+          clearTimeout(timeoutId)
 
-            clearTimeout(timeoutId)
-
-            if (!response.ok) {
-              const errorText = await response.text()
-              throw new Error(`Webhook error: ${response.status} ${response.statusText} - ${errorText.substring(0, 100)}`)
-            }
-
-            const result = await response.json()
-            console.log('N8N Webhook response:', result)
-
-            // Normalize response
-            let imageUrl = result.imageUrl || result.output || result.data
-            if (imageUrl && !imageUrl.startsWith('http') && !imageUrl.startsWith('data:')) {
-              imageUrl = `data:image/png;base64,${imageUrl}`
-            }
-
-            if (imageUrl) {
-              data = { success: true, imageUrl }
-              success = true
-            } else {
-              // If success but no image, maybe it's processing? 
-              // For now, treat as failure to trigger retry or throw
-              if (result.success && !result.imageUrl) {
-                // If N8N returns success but no image, it might be an async ack.
-                // But user wants to "wait until receive image".
-                // We can't retry the SAME request to get the result.
-                // So we throw to retry (sending new request) or stop.
-                // Given the instruction, we'll assume we need to retry sending.
-                throw new Error('Nenhuma imagem retornada (tentando novamente...)')
-              }
-              throw new Error('Resposta inválida do N8N')
-            }
-
-          } catch (error: any) {
-            console.warn(`Attempt ${attempts} failed:`, error.message)
-
-            if (attempts === maxAttempts) {
-              throw error // Give up after max attempts
-            }
-
-            // Increase timeout by 2 seconds for next attempt
-            timeout += 2000
-            message.loading(`Aguardando resposta... (Tentativa ${attempts}/${maxAttempts})`, 1)
+          if (!response.ok) {
+            const errorText = await response.text()
+            throw new Error(`Webhook error: ${response.status} ${response.statusText} - ${errorText.substring(0, 100)}`)
           }
+
+          const result = await response.json()
+          console.log('N8N Webhook response:', result)
+
+          // Normalize response
+          let imageUrl = result.imageUrl || result.output || result.data
+          if (imageUrl && !imageUrl.startsWith('http') && !imageUrl.startsWith('data:')) {
+            imageUrl = `data:image/png;base66,${imageUrl}`
+          }
+
+          if (imageUrl) {
+            data = { success: true, imageUrl }
+          } else {
+            if (result.success && !result.imageUrl) {
+              throw new Error('N8N retornou sucesso mas sem imagem.')
+            }
+            throw new Error('Resposta inválida do N8N')
+          }
+
+        } catch (error: any) {
+          if (error.name === 'AbortError') {
+            throw new Error('Tempo limite excedido (60s). O N8N demorou muito para responder.')
+          }
+          throw error
         }
 
       } else {
